@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 pub use url_heuristics::classify_url;
 
 /// Number of numeric features expected by the ML model.
-pub const N_NUMERIC_FEATURES: usize = 81;
+pub const N_NUMERIC_FEATURES: usize = 89;
 
 /// Web page type classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

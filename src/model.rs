@@ -332,8 +332,8 @@ mod tests {
         assert_eq!(model.n_classes, 7);
         assert_eq!(model.trees.len(), 1400);
         assert_eq!(model.class_labels.len(), 7);
-        assert_eq!(model.scaler_mean.len(), 81);
-        assert_eq!(model.scaler_scale.len(), 81);
+        assert_eq!(model.scaler_mean.len(), 89);
+        assert_eq!(model.scaler_scale.len(), 89);
         assert_eq!(model.tfidf_idf.len(), 100);
         assert_eq!(model.tfidf_vocabulary.len(), 100);
     }
