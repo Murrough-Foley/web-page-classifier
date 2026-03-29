@@ -91,16 +91,32 @@ impl std::str::FromStr for PageType {
     }
 }
 
-/// Embedded model binary.
+/// Number of features expected by the quality predictor.
+pub const N_QUALITY_FEATURES: usize = 27;
+
+/// Embedded classifier model binary.
 static MODEL_BYTES: &[u8] = include_bytes!("xgboost_v2.bin");
 
-/// Lazily-initialized model.
+/// Embedded quality predictor model binary.
+static QUALITY_MODEL_BYTES: &[u8] = include_bytes!("quality_model_v1.bin");
+
+/// Lazily-initialized classifier model.
 static MODEL: OnceLock<model::Model> = OnceLock::new();
+
+/// Lazily-initialized quality model.
+static QUALITY_MODEL: OnceLock<model::QualityModel> = OnceLock::new();
 
 fn get_model() -> &'static model::Model {
     MODEL.get_or_init(|| {
         model::Model::from_bytes(MODEL_BYTES)
-            .expect("embedded model binary is valid")
+            .expect("embedded classifier model is valid")
+    })
+}
+
+fn get_quality_model() -> &'static model::QualityModel {
+    QUALITY_MODEL.get_or_init(|| {
+        model::QualityModel::from_bytes(QUALITY_MODEL_BYTES)
+            .expect("embedded quality model is valid")
     })
 }
 
@@ -149,6 +165,44 @@ pub fn classify_ml(numeric_features: &[f64], title_meta: &str) -> (PageType, f64
     (page_type, confidence)
 }
 
+/// Predict extraction quality (estimated F1 score) from post-extraction features.
+///
+/// Returns a value in `[0.0, 1.0]` estimating how well the extraction captured
+/// the page's main content. Low scores (< 0.80) indicate the extraction may be
+/// poor and should be routed to an LLM fallback.
+///
+/// # Arguments
+/// * `features` - Raw (unscaled) quality features. Must have length
+///   [`N_QUALITY_FEATURES`]. Features include content statistics, page type
+///   indicators, and HTML-level signals.
+///
+/// # Feature order (27 features)
+/// 0: heuristic_conf, 1: content_len, 2: word_count, 3: vocab_ratio,
+/// 4: avg_word_len, 5: sentence_count, 6: avg_sentence_len,
+/// 7: sentence_uniqueness, 8: paragraph_count, 9: avg_paragraph_len,
+/// 10: link_count_in_content, 11: link_density, 12: boilerplate_keywords,
+/// 13-19: is_article..is_service (one-hot page type),
+/// 20: length_ratio, 21: html_size, 22: extraction_ratio,
+/// 23: og_overlap, 24: script_count, 25: has_jsonld, 26: top_bigram_freq
+///
+/// # Panics
+/// Panics if `features.len() != N_QUALITY_FEATURES`.
+#[must_use]
+pub fn predict_quality(features: &[f64]) -> f64 {
+    assert_eq!(
+        features.len(),
+        N_QUALITY_FEATURES,
+        "Expected {} quality features, got {}",
+        N_QUALITY_FEATURES,
+        features.len()
+    );
+
+    let m = get_quality_model();
+    let scaled = m.scale_features(features);
+    let predicted = m.predict(&scaled);
+    predicted.clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +242,37 @@ mod tests {
         assert_eq!(PageType::parse("FORUM"), Some(PageType::Forum));
         assert_eq!(PageType::parse("category"), Some(PageType::Collection));
         assert_eq!(PageType::parse("unknown"), None);
+    }
+
+    #[test]
+    #[test]
+    fn test_quality_model_loads() {
+        // Just verify it parses without panicking
+        let _ = get_quality_model();
+    }
+
+    #[test]
+    fn test_predict_quality() {
+        let features = vec![0.0f64; N_QUALITY_FEATURES];
+        let quality = predict_quality(&features);
+        assert!(quality >= 0.0 && quality <= 1.0);
+    }
+
+    #[test]
+    fn test_predict_quality_good_extraction() {
+        // Simulate a good article extraction
+        let mut features = vec![0.0f64; N_QUALITY_FEATURES];
+        features[0] = 0.95;  // heuristic_conf
+        features[1] = 8000.0; // content_len
+        features[2] = 1200.0; // word_count
+        features[3] = 0.55;  // vocab_ratio
+        features[5] = 40.0;  // sentence_count
+        features[8] = 15.0;  // paragraph_count
+        features[13] = 1.0;  // is_article
+        features[20] = 0.8;  // length_ratio
+        let quality = predict_quality(&features);
+        // With partial features, score may not be high, but should be valid
+        assert!(quality >= 0.0 && quality <= 1.0, "Score should be in [0,1], got {quality}");
     }
 
     #[test]

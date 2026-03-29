@@ -288,6 +288,97 @@ impl Tree {
     }
 }
 
+/// Quality prediction model (regression XGBoost).
+///
+/// Predicts extraction quality (estimated F1) from post-extraction features.
+pub struct QualityModel {
+    trees: Vec<Tree>,
+    scaler_mean: Vec<f64>,
+    scaler_scale: Vec<f64>,
+}
+
+impl QualityModel {
+    /// Parse from binary format (header magic "XGBQ").
+    pub fn from_bytes(data: &[u8]) -> Result<Self, ModelError> {
+        let mut pos = 0;
+
+        check_remaining(data, pos, 20)?;
+        if &data[pos..pos + 4] != b"XGBQ" {
+            return Err(ModelError::InvalidMagic);
+        }
+        pos += 4;
+        let _version = read_u32(data, &mut pos);
+        let n_trees = read_u32(data, &mut pos) as usize;
+        let n_features = read_u32(data, &mut pos) as usize;
+        let _n_nodes_total = read_u32(data, &mut pos);
+
+        if n_trees == 0 || n_trees > 10_000 || n_features > 10_000 {
+            return Err(ModelError::InvalidHeader(format!("n_trees={n_trees}, n_features={n_features}")));
+        }
+
+        // Scaler
+        check_remaining(data, pos, n_features * 8 * 2)?;
+        let mut scaler_mean = Vec::with_capacity(n_features);
+        for _ in 0..n_features {
+            scaler_mean.push(read_f64(data, &mut pos));
+        }
+        let mut scaler_scale = Vec::with_capacity(n_features);
+        for _ in 0..n_features {
+            scaler_scale.push(read_f64(data, &mut pos));
+        }
+
+        // Feature names (skip — just advance past them)
+        for _ in 0..n_features {
+            check_remaining(data, pos, 4)?;
+            let name_len = read_u32(data, &mut pos) as usize;
+            check_remaining(data, pos, name_len)?;
+            pos += name_len;
+        }
+
+        // Trees
+        let mut trees = Vec::with_capacity(n_trees);
+        for _ in 0..n_trees {
+            check_remaining(data, pos, 4)?;
+            let n_nodes = read_u32(data, &mut pos) as usize;
+            if n_nodes > 1_000_000 {
+                return Err(ModelError::InvalidHeader(format!("tree with {n_nodes} nodes")));
+            }
+            check_remaining(data, pos, n_nodes * 20)?;
+            let mut nodes = Vec::with_capacity(n_nodes);
+            for _ in 0..n_nodes {
+                let feature = read_i32(data, &mut pos);
+                let threshold = read_f64(data, &mut pos);
+                let left = read_i32(data, &mut pos);
+                let right = read_i32(data, &mut pos);
+                nodes.push(Node { feature, threshold, left, right });
+            }
+            trees.push(Tree { nodes });
+        }
+
+        Ok(Self { trees, scaler_mean, scaler_scale })
+    }
+
+    /// Scale features using StandardScaler.
+    pub fn scale_features(&self, raw: &[f64]) -> Vec<f64> {
+        raw.iter()
+            .zip(self.scaler_mean.iter().zip(self.scaler_scale.iter()))
+            .map(|(&x, (&mean, &scale))| {
+                if scale > 0.0 { (x - mean) / scale } else { 0.0 }
+            })
+            .collect()
+    }
+
+    /// Predict quality score. XGBoost regression: sum all tree outputs + base.
+    pub fn predict(&self, features: &[f64]) -> f64 {
+        // XGBoost regression: base_score (default 0.5) + sum of all tree predictions
+        let mut score = 0.5;
+        for tree in &self.trees {
+            score += tree.evaluate(features);
+        }
+        score
+    }
+}
+
 // Binary reading helpers (little-endian)
 
 fn check_remaining(data: &[u8], pos: usize, needed: usize) -> Result<(), ModelError> {
