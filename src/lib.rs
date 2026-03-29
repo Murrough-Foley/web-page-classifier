@@ -245,7 +245,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn test_quality_model_loads() {
         // Just verify it parses without panicking
         let _ = get_quality_model();
